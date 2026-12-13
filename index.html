@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arşiv Kaynak Defteri</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f3ec;color:#213b33;font:1rem system-ui}main{max-width:1050px;margin:auto;padding:clamp(20px,5vw,60px)}h1{font:clamp(2.5rem,6vw,4rem) Georgia;margin:0}h2{font:1.6rem Georgia;margin-top:0}.grid{display:grid;grid-template-columns:1fr 1.2fr;gap:20px}section{background:#fffdf8;border:1px solid #d8d5c8;border-radius:14px;padding:22px}label{display:block;font-weight:600;margin-bottom:12px}input,textarea,button{font:inherit}input,textarea{display:block;width:100%;padding:8px;margin-top:4px;border:1px solid #879183;border-radius:6px}button{border:1px solid #214239;background:#214239;color:white;border-radius:6px;padding:8px 12px;margin:2px 5px 2px 0;cursor:pointer}button:disabled{opacity:.6}ul{list-style:none;padding:0}li{border-top:1px solid #ddd9cb;padding:12px 0;overflow-wrap:anywhere}li p{white-space:pre-wrap;margin:5px 0}@media(max-width:700px){.grid{grid-template-columns:1fr}}
+</style><main><h1>Arşiv Kaynak Defteri</h1><p>Arşiv künyelerini ve araştırma notlarını bu tarayıcıda düzenleyin.</p>
+<div class="grid"><section><h2 id="form-title">Yeni kayıt</h2><form id="record">
+<label>Arşiv<input name="archive" required maxlength="160"></label><label>Fon veya seri<input name="series" maxlength="160"></label><label>Belge numarası<input name="ref" required maxlength="160"></label><label>Belge tarihi<input name="date" maxlength="80" placeholder="Örn. 17 Mart 1856"></label><label>Başlık<input name="title" required maxlength="240"></label><label>Not<textarea name="notes" rows="4" maxlength="12000"></textarea></label><button>Kaydet</button><button id="cancel" type="button" hidden>Vazgeç</button></form><p id="status" role="status"></p></section>
+<section><h2>Kayıtlar</h2><label>Kayıtlarda ara<input id="search" type="search"></label><button id="export" type="button">CSV indir</button><p id="count"></p><ul id="entries"></ul></section></div></main>
+<script>
+'use strict';
+const key = 'arsiv-kaynak-defteri:v1';
+const fields = ['archive', 'series', 'ref', 'date', 'title', 'notes'];
+const find = id => document.getElementById(id);
+const form = find('record');
+const status = find('status');
+const search = find('search');
+const entries = find('entries');
+const exportButton = find('export');
+const cancel = find('cancel');
+let records = [];
+let editing = null;
+let storageAvailable = true;
+
+try {
+  const data = JSON.parse(localStorage.getItem(key) ?? '[]');
+  if (!Array.isArray(data) || data.some(row => !row || typeof row.id !== 'string' ||
+      fields.some(field => typeof row[field] !== 'string'))) throw new Error('Geçersiz kayıt');
+  records = data;
+} catch {
+  storageAvailable = false;
+  status.textContent = 'Kayıtlar okunamadı. Yeni kayıt yazma kapatıldı.';
+}
+
+function normalize(value) {
+  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr');
+}
+
+function save(next, message) {
+  if (!storageAvailable) return false;
+  try {
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    status.textContent = 'Kayıt saklanamadı. Tarayıcı depolama iznini veya boş alanı kontrol edin.';
+    return false;
+  }
+  records = next;
+  status.textContent = message;
+  render();
+  return true;
+}
+
+function resetForm() {
+  editing = null;
+  form.reset();
+  cancel.hidden = true;
+  find('form-title').textContent = 'Yeni kayıt';
+}
+
+function element(tag, value) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  return node;
+}
+
+function action(label, callback) {
+  const button = element('button', label);
+  button.type = 'button';
+  button.addEventListener('click', callback);
+  return button;
+}
+
+function render() {
+  const query = normalize(search.value);
+  const filtered = records.filter(row => fields.some(field => normalize(row[field]).includes(query)));
+  find('count').textContent = filtered.length + ' / ' + records.length + ' kayıt';
+  entries.replaceChildren();
+  exportButton.disabled = records.length === 0;
+  for (const row of filtered) {
+    const item = element('li', '');
+    item.append(element('strong', row.title),
+      element('p', [row.archive, row.series, row.ref, row.date].filter(Boolean).join(' · ')),
+      element('p', row.notes), action('Düzenle', () => {
+        editing = row.id;
+        for (const field of fields) form.elements.namedItem(field).value = row[field];
+        find('form-title').textContent = 'Kaydı düzenle';
+        cancel.hidden = false;
+        form.elements.namedItem('archive').focus();
+      }), action('Sil', () => {
+        if (confirm('“' + row.title + '” kaydı silinsin mi?') &&
+            save(records.filter(record => record.id !== row.id), 'Kayıt silindi.') && editing === row.id) {
+          resetForm();
+        }
+      }));
+    entries.append(item);
+  }
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const data = new FormData(form);
+  const row = Object.fromEntries(fields.map(field => [field, data.get(field).trim()]));
+  if (!row.archive || !row.ref || !row.title) {
+    status.textContent = 'Arşiv, belge numarası ve başlık alanlarını doldurun.';
+    return;
+  }
+  if (records.some(record => record.id !== editing && ['archive', 'series', 'ref'].every(
+      field => normalize(record[field]) === normalize(row[field])))) {
+    status.textContent = 'Bu arşiv, fon ve belge numarasıyla bir kayıt zaten var.';
+    return;
+  }
+  row.id = editing ?? crypto.randomUUID();
+  const next = editing === null ? [row, ...records] : records.map(record => record.id === editing ? row : record);
+  if (save(next, 'Kayıt kaydedildi.')) resetForm();
+});
+
+function csvCell(value) {
+  const safe = /^[\s\u0000-\u001f]*[=+\-@]/.test(value) ? "'" + value : value;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+exportButton.addEventListener('click', () => {
+  const header = ['Arşiv', 'Fon veya seri', 'Belge numarası', 'Belge tarihi', 'Başlık', 'Not'];
+  const rows = [header, ...records.map(row => fields.map(field => row[field]))];
+  const csv = rows.map(row => row.map(csvCell).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\ufeff', csv], {type:'text/csv;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'arsiv-kaynak-defteri.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+search.addEventListener('input', render);
+cancel.addEventListener('click', resetForm);
+render();
+</script></html>
